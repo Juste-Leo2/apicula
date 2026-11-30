@@ -421,7 +421,7 @@ class Netlist:
         # Therefore, we will postpone their generation until after normal IOs, once the standard has been clarified.
         yield_later = []
 
-        belre = re.compile(r"X(\d+)Y(\d+)/(?:GSR|LUT|DFF|IOB|MUX|ALU|ODDR|OSC[ZFHWOA]?|BUF[GS]|RAM16SDP4|RAM16SDP2|RAM16SDP1|PLL|IOLOGIC|CLKDIV2|CLKDIV|BSRAM|ALU|MULTALU18X18|MULTALU27X18|MULTALU36X18|MULTADDALU18X18|MULTADDALU12X12|MULT36X36|MULT18X18|MULT12X12|MULT9X9|PADD18|PADD9|BANDGAP|DQCE|DCS|USERFLASH|EMCU|DHCEN|MIPI_OBUF|MIPI_IBUF|DLLDLY|PINCFG|PLLA|ADC|GW_JTAG)(\w*)")
+        belre = re.compile(r"X(\d+)Y(\d+)/(?:GSR|LUT|DFF|IOB|MUX|ALU|ODDR|OSC[ZFHWOA]?|BUF[GS]|RAM16SDP4|RAM16SDP2|RAM16SDP1|PLL|IOLOGIC|CLKDIV2|CLKDIV|BSRAM|ALU|MULTALU18X18|MULTALU27X18|MULTALU36X18|MULTADDALU18X18|MULTADDALU12X12|MULT36X36|MULT18X18|MULT12X12|MULT9X9|PADD18|PADD9|BANDGAP|DQCE|DCS|USERFLASH|EMCU|DHCEN|MIPI_OBUF|MIPI_IBUF|DLLDLY|DLL|DQS|PINCFG|PLLA|ADC|GW_JTAG)(\w*)")
         for cell_name, cell_data in self.in_file['modules'][self.top_module_name]['cells'].items():
             cell = self.fill_cell_desc(cell_name, cell_data)
             bel_attr = cell.attrs.get('NEXTPNR_BEL')
@@ -2821,6 +2821,12 @@ class Device:
         if bits:
             fuses.append(CellFuseBits(bel.x, bel.y, bits))
         return fuses
+
+    def get_DLL_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
+        self.error_not_supported_cell_type(bel)
+
+    def get_DQS_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
+        self.error_not_supported_cell_type(bel)
 
     #==============================
     #========== Memory
@@ -5226,6 +5232,62 @@ class GW2A(Device):
     """ GW2A series """
     def __init__(self, cli_args: CliArgs, pnr: Netlist):
         super().__init__(cli_args, pnr)
+
+    def get_DLL_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
+        ttyp = self.chipdb.get_ttyp(bel.x, bel.y)
+        sv = self.chipdb.db.shortval.get(ttyp, {}).get('DLL0', {})
+        if not sv:
+            raise Exception(f"No DLL0 fuse table at X{bel.x}Y{bel.y}")
+        parms = bel.cell.parms
+        indices = {5, 17, 18}
+        if str(parms.get('SCAL_EN', 'true')).strip().lower() != 'false':
+            indices.add(13)
+        codescal = str(parms.get('CODESCAL', '000')).strip()
+        codescal_map = {
+            '001': 6, '010': 7, '011': 8,
+            '100': 9, '101': 10, '110': 11, '111': 12,
+        }
+        if codescal in codescal_map:
+            indices.add(codescal_map[codescal])
+        div_sel_raw = str(parms.get('DIV_SEL', '0')).strip()
+        div_sel = int(div_sel_raw, 2) if set(div_sel_raw) <= {'0', '1'} and div_sel_raw else int(div_sel_raw, 0)
+        if div_sel:
+            indices.add(14)
+        dll_force_raw = str(parms.get('DLL_FORCE', '0')).strip()
+        dll_force = int(dll_force_raw, 2) if set(dll_force_raw) <= {'0', '1'} and len(dll_force_raw) > 1 else int(dll_force_raw, 0)
+        if dll_force:
+            indices.add(15)
+        bits = set()
+        for idx in indices:
+            bits |= sv.get((idx, 0), set())
+        return [CellFuseBits(bel.x, bel.y, bits)] if bits else []
+
+    def get_DQS_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
+        ttyp = self.chipdb.get_ttyp(bel.x, bel.y)
+        lf = self.chipdb.db.longfuses.get(ttyp, {}).get('DQS', {})
+        if not lf:
+            raise Exception(f"No DQS fuse table at X{bel.x}Y{bel.y}")
+        extra = self.chipdb.db.extra_func.get((bel.y, bel.x), {}).get('dqs', {})
+        parms = bel.cell.parms
+        indices = {8, 13, 14, 17, 18, 28}
+        if extra.get('is_far'):
+            indices.add(7)
+        if str(parms.get('GSREN', 'false')).strip().lower() == 'false':
+            indices.add(12)
+        if str(bel.cell.attrs.get('DQS_NO_RESET', '')).strip() == '1':
+            indices.add(19)
+        if str(parms.get('HWL', 'false')).strip().lower() == 'true':
+            indices.add(29)
+        fifo_raw = str(parms.get('FIFO_MODE_SEL', '0')).strip()
+        fifo_sel = int(fifo_raw, 2) if set(fifo_raw) <= {'0', '1'} and fifo_raw else int(fifo_raw, 0)
+        if fifo_sel:
+            indices.update((6, 15))
+        if str(parms.get('DQS_MODE', 'X1')).strip().upper() == 'X4':
+            indices.update((30, 31, 34, 35))
+        bits = set()
+        for idx in indices:
+            bits |= lf.get((idx,), set())
+        return [CellFuseBits(bel.x, bel.y, bits)] if bits else []
 
     #==============================
     #========== PIPs
