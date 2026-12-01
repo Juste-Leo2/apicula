@@ -161,6 +161,57 @@ class GW2ASstlBankTests(unittest.TestCase):
         self.assertEqual(tile_ones(tiles[(54, 0)]), self.EXPECTED_BANK5_SSTL)
         self.assertEqual(tiles[(54, 26)][26][41], 1)
 
+    def test_sstl15_and_elvds_iobuf_sstl15d_coexist_in_bank(self):
+        cells = {
+            'dq0_iobuf': {
+                'type': 'IOBUF',
+                'parameters': {'NET_I': 'NET', 'NET_IO': 'NET', 'NET_O': 'NET', 'NET_OEN': 'NET'},
+                'attributes': {
+                    'NEXTPNR_BEL': 'X19Y54/IOBA',
+                    '&IO_TYPE=SSTL15': '1',
+                    '&PULL_MODE=NONE': '1',
+                    '&DRIVE=8': '1',
+                    '&VREF=INTERNAL': '1',
+                    '&BANK_VCCIO=1.5': '1',
+                },
+                'connections': {},
+            },
+            'dqs_p': {
+                'type': 'IOBUF',
+                'parameters': {
+                    'DIFF_TYPE': 'ELVDS_IOBUF', 'DIFF': 'P',
+                    'NET_I': 'NET', 'NET_IO': 'NET', 'NET_O': 'NET', 'NET_OEN': 'NET',
+                },
+                'attributes': {
+                    'NEXTPNR_BEL': 'X20Y54/IOBA',
+                    '&IO_TYPE=SSTL15D': '1',
+                    '&PULL_MODE=NONE': '1',
+                    '&DRIVE=8': '1',
+                    '&BANK_VCCIO=1.5': '1',
+                },
+                'connections': {},
+            },
+            'dqs_n': {
+                'type': 'IOBUF',
+                'parameters': {
+                    'DIFF_TYPE': 'ELVDS_IOBUF', 'DIFF': 'N',
+                    'NET_I': 'NET', 'NET_IO': 'NET', 'NET_O': 'NET', 'NET_OEN': 'NET',
+                },
+                'attributes': {
+                    'NEXTPNR_BEL': 'X20Y54/IOBB',
+                    '&IO_TYPE=SSTL15D': '1',
+                    '&PULL_MODE=NONE': '1',
+                    '&DRIVE=8': '1',
+                    '&BANK_VCCIO=1.5': '1',
+                },
+                'connections': {},
+            },
+        }
+        proc, tiles = pack_cells(cells)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(tile_ones(tiles[(54, 0)]), self.EXPECTED_BANK5_SSTL)
+        self.assertEqual(tiles[(54, 20)][26][41], 1)
+
     def test_sstl_voltage_mismatch_still_fails(self):
         cells = {
             'dq0_iobuf': {
