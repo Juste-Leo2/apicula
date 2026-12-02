@@ -184,6 +184,48 @@ class GW2AMemIologicTests(unittest.TestCase):
         self.assertEqual(f_bi - f_os, {(25, 2), (25, 15), (25, 24), (25, 25), (25, 32), (26, 5), (26, 34)})
         self.assertEqual(f_os - f_bi, set())
 
+    def test_iobuf_tri_mux_tmddr_only_when_oen_from_output_iologic(self):
+        # IOBUF with OEN driven by OSER8_MEM (disconnected OEN + NET_OEN=NET) sets TRI_MUX=TMDDR (27, 24)
+        p_os, f_os = pack_tile_fuses(_oser8_cells('OSER8_MEM', iob_type='IOBUF', TCLK_SOURCE='DQSW270'))
+        self.assertEqual(p_os.returncode, 0, p_os.stderr)
+        self.assertIn((27, 24), f_os)
+
+        # IOBUF with IDES8_MEM only (fabric OEN net) must NOT set TRI_MUX=TMDDR (matches gw_sh)
+        id_fabric = _ides8_cells('IDES8_MEM', iob_type='IOBUF')
+        id_fabric['u_iob']['connections'] = {'OEN': [6]}
+        p_id, f_id = pack_tile_fuses(id_fabric)
+        self.assertEqual(p_id.returncode, 0, p_id.stderr)
+        self.assertNotIn((27, 24), f_id)
+
+        # ELVDS_IOBUF with OSER8_MEM sets PULLMODE=NONE ((24,24), (25,34)) and TRI_MUX=TMDDR ((27,24), (24,33))
+        elvds_cells = _oser8_cells('OSER8_MEM', iob_type='IOBUF', TCLK_SOURCE='DQSW270')
+        elvds_cells['u_iob']['parameters']['DIFF_TYPE'] = 'ELVDS_IOBUF'
+        elvds_cells['u_iob']['parameters']['DIFF'] = 'P'
+        elvds_cells['u_iob']['attributes'] = {
+            'NEXTPNR_BEL': 'X20Y54/IOBA',
+            '&IO_TYPE=SSTL15D': '1',
+            '&PULL_MODE=NONE': '1',
+            '&DRIVE=8': '1',
+            '&BANK_VCCIO=1.5': '1',
+        }
+        elvds_cells['u_iob_n'] = {
+            'type': 'IOBUF',
+            'parameters': {'DIFF_TYPE': 'ELVDS_IOBUF', 'DIFF': 'N', 'NET_I': 'NET', 'NET_IO': 'NET', 'NET_O': 'NET', 'NET_OEN': 'NET'},
+            'attributes': {
+                'NEXTPNR_BEL': 'X20Y54/IOBB',
+                '&IO_TYPE=SSTL15D': '1',
+                '&PULL_MODE=NONE': '1',
+                '&DRIVE=8': '1',
+                '&BANK_VCCIO=1.5': '1',
+            },
+            'connections': {},
+        }
+        elvds_cells['u_os']['attributes']['NEXTPNR_BEL'] = 'X20Y54/IOLOGICAO'
+        elvds_cells['u_os_aux']['attributes']['NEXTPNR_BEL'] = 'X20Y54/IOLOGICBO'
+        p_el, f_el = pack_tile_fuses(elvds_cells, coord=(54, 20))
+        self.assertEqual(p_el.returncode, 0, p_el.stderr)
+        self.assertTrue({(24, 24), (25, 34), (27, 24), (24, 33)} <= f_el)
+
 
 if __name__ == '__main__':
     unittest.main()

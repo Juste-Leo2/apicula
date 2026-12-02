@@ -1081,7 +1081,7 @@ class Device:
                  ('SINGLERESISTOR', 'OFF'), ('LVDS_OUT', 'OFF'), ('DDR_DYNTERM', 'NA'),
                  ('TO', 'INV'), ('PERSISTENT', 'OFF'), ('ODMUX', 'TRIMUX'),
                  ('OPENDRAIN', 'OFF')]
-        self.default_elvds_iobuf_attrs = [('SLEWRATE', 'FAST'),
+        self.default_elvds_iobuf_attrs = [('PULLMODE', 'NONE'), ('SLEWRATE', 'FAST'),
                  ('DRIVE', 'UNKNOWN'), ('HYSTERESIS', 'NA'), ('CLAMP', 'OFF'), ('DIFFRESISTOR', 'OFF'),
                  ('SINGLERESISTOR', 'OFF'), ('LVDS_OUT', 'OFF'), ('DDR_DYNTERM', 'NA'),
                  ('PERSISTENT', 'OFF'), ('ODMUX', 'TRIMUX'), ('PADDI', 'PADDI'),
@@ -5232,6 +5232,22 @@ class GW2A(Device):
     """ GW2A series """
     def __init__(self, cli_args: CliArgs, pnr: Netlist):
         super().__init__(cli_args, pnr)
+        self._out_iologic_tiles: set[tuple[int, int]] = set()
+
+    def common_out_iologic_handler(self, bel: IologicBelDesc) -> list[CellFuseBits]:
+        self._out_iologic_tiles.add((bel.x, bel.y))
+        return super().common_out_iologic_handler(bel)
+
+    def get_ODDR_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
+        self._out_iologic_tiles.add((bel.x, bel.y))
+        return super().get_ODDR_fuses(bel)
+
+    def set_iobuf_attrs(self, bel: IoBelDesc, av: set[int]):
+        super().set_iobuf_attrs(bel, av)
+        if ((bel.x, bel.y) in self._out_iologic_tiles
+                and bel.get_iob_pin_net('OEN') == IO_BEL_NET_NET
+                and not bel.cell.connections.get('OEN')):
+            self.chipdb.get_iob_attr_val(AttrVal('TRI_MUX', 'TMDDR'), av)
 
     def get_DLL_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
         ttyp = self.chipdb.get_ttyp(bel.x, bel.y)
@@ -5239,7 +5255,7 @@ class GW2A(Device):
         if not sv:
             raise Exception(f"No DLL0 fuse table at X{bel.x}Y{bel.y}")
         parms = bel.cell.parms
-        indices = {5, 17, 18}
+        indices = {5, 17, 18, 19}
         if str(parms.get('SCAL_EN', 'true')).strip().lower() != 'false':
             indices.add(13)
         codescal = str(parms.get('CODESCAL', '000')).strip()
@@ -5269,7 +5285,7 @@ class GW2A(Device):
             raise Exception(f"No DQS fuse table at X{bel.x}Y{bel.y}")
         extra = self.chipdb.db.extra_func.get((bel.y, bel.x), {}).get('dqs', {})
         parms = bel.cell.parms
-        indices = {8, 13, 14, 17, 18, 28}
+        indices = {8, 13, 14, 17, 18, 19, 28}
         if extra.get('is_far'):
             indices.add(7)
         if str(parms.get('GSREN', 'false')).strip().lower() == 'false':
