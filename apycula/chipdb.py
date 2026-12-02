@@ -2081,7 +2081,13 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
             for hclk_loc in hclk_info[side]['hclk']:
                 row, col = hclk_loc
                 ttyp = fse['header']['grid'][61][row][col]
-                dev.hclk_pips[(row, col)] = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                pips = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                if device in {'GW2A-18C'}:
+                    if 'HCLK_BANK_OUT0' in pips:
+                        pips['HCLK_BANK_OUT0'].setdefault('HCLK_IN0', set())
+                    if 'HCLK_BANK_OUT1' in pips:
+                        pips['HCLK_BANK_OUT1'].setdefault('HCLK_IN2', set())
+                dev.hclk_pips[(row, col)] = pips
                 for dst in dev.hclk_pips[(row, col)].keys():
                     # from HCLK to interbank MUX
                     if dst in {'HCLK_BANK_OUT0', 'HCLK_BANK_OUT1'}:
@@ -4704,12 +4710,46 @@ def fse_dsp(fse, device, aux = False):
 
     return bels
 
+def _fix_gw2a18c_hclk_center_pips(dev, device):
+    """Restore HCLKMUX1 and HCLK*_BANK_OUT* names in center mux tile on GW2A-18C.
+
+    wirenames_pre5a overwrites IDs 1001..1008 with LWSPINETL0..7, which hides
+    HCLKMUX1 (1001) and the 7 coded inter-bank HCLK bridge outputs in the center
+    clock tile (the 8th state with all fuses 0 is HCLK3_BANK_OUT1).
+    """
+    if device not in {'GW2A-18C'}:
+        return
+    bank_out_map = {
+        'LWSPINETL1': 'HCLK0_BANK_OUT0',
+        'LWSPINETL2': 'HCLK0_BANK_OUT1',
+        'LWSPINETL3': 'HCLK1_BANK_OUT1',
+        'LWSPINETL4': 'HCLK1_BANK_OUT0',
+        'LWSPINETL5': 'HCLK2_BANK_OUT0',
+        'LWSPINETL6': 'HCLK2_BANK_OUT1',
+        'LWSPINETL7': 'HCLK3_BANK_OUT0',
+    }
+    for tile in dev.tiles.values():
+        cp = tile.clock_pips
+        if 'HCLKMUX0' not in cp:
+            continue
+        if 'LWSPINETL0' in cp and 'HCLKMUX1' not in cp:
+            cp['HCLKMUX1'] = cp.pop('LWSPINETL0')
+        for mux in ('HCLKMUX0', 'HCLKMUX1'):
+            if mux not in cp:
+                continue
+            remapped = {bank_out_map.get(src, src): fuses for src, fuses in cp[mux].items()}
+            remapped.setdefault('HCLK3_BANK_OUT1', set())
+            cp[mux] = remapped
+
 def disable_plls(dev, device):
-    if device in {'GW2A-18C'}:
-        # (9, 0) and (9, 55) are the coordinates of cells when trying to place
-        # a PLL in which the IDE gives an error.
+    if device in {'GW2AR-18C'}:
+        # GW2AR-LV18QN88 (Tang Nano 20K) rejects PLL_L[0] and PLL_R[0] (CT1130),
+        # whereas GW2A-18C PBGA256 (Tang Primer 20K) supports all 4 PLLs.
         dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {}).update({'PLL': True})
         dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {}).update({'PLL': True})
+    elif device in {'GW2A-18C'}:
+        dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {}).update({'PLL_devices': ['GW2AR-18C']})
+        dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {}).update({'PLL_devices': ['GW2AR-18C']})
 
 def sync_extra_func(dev):
     for loc, pips in dev.hclk_pips.items():
@@ -4817,6 +4857,7 @@ def from_fse(device, fse, dat: Datfile):
     fse_fill_logic_tables(dev, fse, device)
     dev.tiles = tiles
     dev.grid = fse['header']['grid'][61]  # List of lists of ttyp indices
+    _fix_gw2a18c_hclk_center_pips(dev, device)
     fse_create_clocks(dev, device, dat, fse)
     fse_create_spine_select_wires(dev, device)
     fse_create_pll_clock_aliases(dev, device)
