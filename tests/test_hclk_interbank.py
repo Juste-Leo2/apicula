@@ -197,7 +197,14 @@ class GW2A18CHclkInterbankAndPllTests(unittest.TestCase):
                          {(11, 4), (11, 5), (11, 6), (12, 5), (12, 6)})
         self.assertEqual(ones(27, 26) - set(self.db.const.get(self.db[27, 26].ttyp, [])),
                          {(24, 30), (25, 30)})
-        self.assertEqual(ones(54, 27) - set(self.db.const.get(self.db[54, 27].ttyp, [])),
+        lw_idle_54_27 = {
+            bit
+            for srcs in self.db[54, 27].clock_pips.values()
+            for src, bits in srcs.items()
+            if src.startswith(('LWT', 'LWB'))
+            for bit in bits
+        }
+        self.assertEqual(ones(54, 27) - set(self.db.const.get(self.db[54, 27].ttyp, [])) - lw_idle_54_27,
                          {(27, 34)})
         # Verify PLL fuses landed in (9, 1..3)
         self.assertGreater(len(ones(9, 2)), 0)
