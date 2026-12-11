@@ -855,6 +855,7 @@ _known_tables = {
             53: 'DLLDEL0',
             54: 'DLLDEL1',
             56: 'DLL0',
+            58: 'DQS',
             60: 'CFG',
             64: 'USB',
             66: 'EFLASH',
@@ -2080,7 +2081,13 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
             for hclk_loc in hclk_info[side]['hclk']:
                 row, col = hclk_loc
                 ttyp = fse['header']['grid'][61][row][col]
-                dev.hclk_pips[(row, col)] = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                pips = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                if device in {'GW2A-18', 'GW2A-18C'}:
+                    if 'HCLK_BANK_OUT0' in pips:
+                        pips['HCLK_BANK_OUT0'].setdefault('HCLK_IN0', set())
+                    if 'HCLK_BANK_OUT1' in pips:
+                        pips['HCLK_BANK_OUT1'].setdefault('HCLK_IN2', set())
+                dev.hclk_pips[(row, col)] = pips
                 for dst in dev.hclk_pips[(row, col)].keys():
                     # from HCLK to interbank MUX
                     if dst in {'HCLK_BANK_OUT0', 'HCLK_BANK_OUT1'}:
@@ -2126,6 +2133,12 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
                                 pips.setdefault(f'FCLK{dst}', {}).update({src: set()})
                                 if src.startswith('HCLK'):
                                     hclks[src].add((row, col, src))
+                    if 'DQS' in dev[row, col].bels:
+                        pips = dev.hclk_pips.setdefault((row, col), {})
+                        for src in srcs:
+                            pips.setdefault('FCLK', {}).update({src: set()})
+                            if src.startswith('HCLK'):
+                                hclks[src].add((row, col, src))
                     pll = None
                     if 'RPLLA' in dev[row, col].bels:
                         pll = 'RPLLA'
@@ -2148,6 +2161,12 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
                                 pips.setdefault(f'FCLK{dst}', {}).update({src: set()})
                                 if src.startswith('HCLK'):
                                     hclks[src].add((row, col, src))
+                    if 'DQS' in dev[row, col].bels:
+                        pips = dev.hclk_pips.setdefault((row, col), {})
+                        for src in srcs:
+                            pips.setdefault('FCLK', {}).update({src: set()})
+                            if src.startswith('HCLK'):
+                                hclks[src].add((row, col, src))
                     pll = None
                     if 'RPLLA' in dev[row, col].bels:
                         pll = 'RPLLA'
@@ -2441,6 +2460,101 @@ def fse_create_dlldly(dev, device):
                 wires['CLKOUT'] = f'DLLDLY_CLKOUT{idx}'
             dlldly_bels = extra.setdefault(f'dlldly_fusebels', set())
             dlldly_bels.update(fuse_bels)
+
+def fse_create_dll(dev, device, dat):
+    if device not in {'GW2A-18', 'GW2A-18C'} or 'DllIn' not in dat.portmap or 'DllOut' not in dat.portmap:
+        return
+    in_ports = ('CLKIN', 'STOP', 'RESET', 'UPDNCNTL')
+    out_ports = (*(f'STEP{i}' for i in range(8)), 'LOCK')
+    in_wires = {p: wnames.wirenames[dat.portmap['DllIn'][i]] for i, p in enumerate(in_ports) if i < len(dat.portmap['DllIn']) and dat.portmap['DllIn'][i] >= 0}
+    out_wires = {p: wnames.wirenames[dat.portmap['DllOut'][i]] for i, p in enumerate(out_ports) if i < len(dat.portmap['DllOut']) and dat.portmap['DllOut'][i] >= 0}
+    for row, col in ((0, 0), (0, dev.cols - 1), (dev.rows - 1, 0), (dev.rows - 1, dev.cols - 1)):
+        ttyp = dev.grid[row][col]
+        if 'DLL0' not in dev.shortval.get(ttyp, {}):
+            continue
+        bel = Bel()
+        bel.portmap = {**in_wires, **out_wires}
+        dev[row, col].bels['DLL'] = bel
+        dev.extra_func.setdefault((row, col), {})['dll'] = {
+            'in_wires': in_wires,
+            'out_wires': out_wires,
+        }
+
+def fse_create_dqs(dev, device, dat):
+    if 'Dqs' not in dat.compat_dict or device not in {'GW2A-18', 'GW2A-18C'}:
+        return
+    dqs_compat = dat.compat_dict['Dqs']
+    mid_r = dev.rows // 2
+    mid_c = dev.cols // 2
+    edge_tiles = {'L': [], 'B': [], 'R': [], 'T': []}
+    for row in range(dev.rows):
+        for col in range(dev.cols):
+            ttyp = dev.grid[row][col]
+            if 'DQS' not in dev.longfuses.get(ttyp, {}):
+                continue
+            if col == 0:
+                edge_tiles['L'].append((row, col))
+            elif row == dev.rows - 1:
+                edge_tiles['B'].append((row, col))
+            elif col == dev.cols - 1:
+                edge_tiles['R'].append((row, col))
+            elif row == 0:
+                edge_tiles['T'].append((row, col))
+
+    dqs_group_map = {}
+    for idx, (r, c) in enumerate(sorted(edge_tiles['L'])):
+        dqs_group_map[idx] = (r, c, (dev.rows - 1, 0), r < mid_r)
+    for idx, (r, c) in enumerate(sorted(edge_tiles['B'])):
+        dqs_group_map[4 + idx] = (r, c, (dev.rows - 1, dev.cols - 1), c < mid_c)
+    for idx, (r, c) in enumerate(sorted(edge_tiles['R'], reverse=True)):
+        dqs_group_map[8 + idx] = (r, c, (0, dev.cols - 1), r >= mid_r)
+    for idx, (r, c) in enumerate(sorted(edge_tiles['T'], reverse=True)):
+        dqs_group_map[12 + idx] = (r, c, (0, 0), c >= mid_c)
+
+    in_wires = {
+        'RESET': 'LSR0',
+        'RDIR': 'A0', 'RLOADN': 'A1', 'RMOVE': 'A2',
+        'READ0': 'A3', 'READ1': 'A4', 'READ2': 'A5', 'READ3': 'A7',
+        'WDIR': 'B0', 'WLOADN': 'B1', 'WMOVE': 'B2', 'HOLD': 'B3',
+        'RCLKSEL0': 'C0', 'RCLKSEL1': 'C1', 'RCLKSEL2': 'C2',
+        'WSTEP0': 'D3', 'WSTEP1': 'D4', 'WSTEP2': 'D5', 'WSTEP3': 'D7',
+        'WSTEP4': 'CLK2', 'WSTEP5': 'LSR2', 'WSTEP6': 'CE1', 'WSTEP7': 'CE2',
+        'PCLK': 'CLK0',
+        'FCLK': 'FCLK',
+    }
+    out_wires = {
+        'WPOINT0': 'F3', 'WPOINT1': 'Q3', 'WPOINT2': 'F5',
+        'RPOINT0': 'F2', 'RPOINT1': 'Q2', 'RPOINT2': 'F4',
+        'RBURST': 'F6',
+        'RVALID': 'Q5',
+    }
+
+    grp_ios = {grp: [] for grp in dqs_group_map}
+    for col, grp in enumerate(dqs_compat['TA']):
+        if grp in grp_ios and 0 < col < dev.cols - 1:
+            grp_ios[grp].append((0, col))
+    for col, grp in enumerate(dqs_compat['BA']):
+        if grp in grp_ios and 0 < col < dev.cols - 1:
+            grp_ios[grp].append((dev.rows - 1, col))
+    for row, grp in enumerate(dqs_compat['LA']):
+        if grp in grp_ios and 0 < row < dev.rows - 1:
+            grp_ios[grp].append((row, 0))
+    for row, grp in enumerate(dqs_compat['RA']):
+        if grp in grp_ios and 0 < row < dev.rows - 1:
+            grp_ios[grp].append((row, dev.cols - 1))
+
+    for grp, (row, col, dll_rc, is_far) in dqs_group_map.items():
+        bel = Bel()
+        bel.portmap = {**in_wires, **out_wires}
+        dev[row, col].bels['DQS'] = bel
+        dev.extra_func.setdefault((row, col), {})['dqs'] = {
+            'dqs_group': grp,
+            'dll_loc': dll_rc,
+            'is_far': is_far,
+            'io_locs': grp_ios[grp],
+            'in_wires': in_wires,
+            'out_wires': out_wires,
+        }
 
 _pll_loc = {
  'GW1N-1':
@@ -4596,12 +4710,123 @@ def fse_dsp(fse, device, aux = False):
 
     return bels
 
+def _fix_gw2a18c_lw_pips(dev, device):
+    """Strip spurious LW spine pips from general switch matrices on GW2A-18C.
+
+    In GW2A-18C FSE table wire[2], band splitters (ttyp 6, 7, 8, 11) and HCLK
+    LW bridge tiles (ttyp 117..124) contain LWSPINE* / UNK1049..UNK1128 arcs
+    that remain 0 in Gowin bitstreams and collide with active-low wire[38]
+    splitters.
+    """
+    if device not in {'GW2A-18C'}:
+        return
+
+    def _is_lw_spine_wire(name: str) -> bool:
+        if name.startswith('LWSPINE'):
+            return True
+        if name.startswith('UNK') and name[3:].isdigit():
+            return 1049 <= int(name[3:]) <= 1128
+        return False
+
+    for ttyp in (6, 7, 8, 11, 117, 118, 119, 120, 121, 122, 123, 124):
+        tile = dev.tiles.get(ttyp)
+        if not tile:
+            continue
+        cleaned = {}
+        for dst, srcs in tile.pips.items():
+            if _is_lw_spine_wire(dst):
+                continue
+            kept_srcs = {src: bits for src, bits in srcs.items() if not _is_lw_spine_wire(src)}
+            if kept_srcs:
+                cleaned[dst] = kept_srcs
+        tile.pips = cleaned
+
+def create_gw2a18c_lw(dev, device, dat: Datfile):
+    """Build complete Long Wire (LW / BUFS[0..7]) connectivity for GW2A-18C.
+
+    Must run after remove_iologic_segment_ends() so dev.segments is finalized
+    and every missing (row, col, ch) branch is added to dev.nodes without
+    colliding with segment nodes generated by nextpnr's gowin_arch_gen.
+    """
+    if device not in {'GW2A-18C'}:
+        return
+
+    center_tiles = ((27, 26), (27, 27), (27, 28), (27, 29))
+
+    # 1. 16 logic/IO CLK2 inputs -> center mux UNK154..UNK169
+    for clk_idx in range(wnames.clknumbers['UNK154'], wnames.clknumbers['UNK169'] + 1):
+        row_raw, col_raw, wire_idx = dat.cmux_ins[clk_idx - 80]
+        if row_raw <= 0 or col_raw <= 0 or wire_idx < 0:
+            continue
+        row, col = row_raw - 1, col_raw - 1
+        clk_name = wnames.clknames[clk_idx]
+        in_wire = wnames.wirenames[wire_idx]
+        add_node(dev, clk_name, "", row, col, in_wire)
+        for cy, cx in center_tiles:
+            if any(clk_name in srcs for srcs in dev[cy, cx].clock_pips.values()):
+                add_node(dev, clk_name, "", cy, cx, clk_name)
+        dev.extra_func.setdefault((row, col), {}).setdefault('lw_gates', []).append((clk_name, in_wire))
+
+    # 2. Center mux LWT0..7 / LWB0..7 -> active band splitters at col 27
+    for ch in range(7):
+        add_node(dev, f'LWT{ch}', "GLOBAL_CLK", 27, 27, f'LWT{ch}')
+        add_node(dev, f'LWT{ch}', "GLOBAL_CLK", 0, 27, f'LWT{ch}')
+        add_node(dev, f'LWT{ch}', "GLOBAL_CLK", 17, 27, f'LWT{ch}')
+        add_node(dev, f'LWB{ch}', "GLOBAL_CLK", 27, 28, f'LWB{ch}')
+        add_node(dev, f'LWB{ch}', "GLOBAL_CLK", 36, 27, f'LWB{ch}')
+    add_node(dev, 'LWT7', "GLOBAL_CLK", 27, 26, 'LWT7')
+    add_node(dev, 'LWT7', "GLOBAL_CLK", 0, 27, 'LWT7')
+    add_node(dev, 'LWT7', "GLOBAL_CLK", 17, 27, 'LWT7')
+    add_node(dev, 'LWB7', "GLOBAL_CLK", 27, 29, 'LWB7')
+    add_node(dev, 'LWB7', "GLOBAL_CLK", 36, 27, 'LWB7')
+
+    # 3. Horizontal half-spines from col 27 splitters to column taps SS00/SS40
+    seg_desc = _segment_data[device]
+    tap_start = seg_desc['tap_start']
+    band_spines = (
+        (0, 0, lambda i: f'LWSPINETR{i}', lambda i: f'LWSPINEBL{i}'),
+        (17, 18, lambda i: f'LWSPINEB1R{i}', lambda i: f'UNK{1049 + i}'),
+        (36, 36, lambda i: f'UNK{1073 + i}', lambda i: f'UNK{1081 + i}'),
+    )
+    for band_idx, (y_split, y_tap, left_fn, right_fn) in enumerate(band_spines):
+        for side, cols, wire_fn in (('L', range(0, 28), left_fn), ('R', range(28, dev.cols), right_fn)):
+            for ch in range(8):
+                node_name = f'LW_SPINE_B{band_idx}_{side}{ch}'
+                ss_wire = 'SS00' if ch < 4 else 'SS40'
+                add_node(dev, node_name, "", y_split, 27, wire_fn(ch))
+                for tap_x in cols:
+                    if tap_start[tap_x % 4] == (ch % 4):
+                        add_node(dev, node_name, "", y_tap, tap_x, ss_wire)
+
+    # 4. Vertical LT branches and horizontal LBO -> LB*1 nodes not emitted via dev.segments
+    for row_idx, (t_row, b_row) in enumerate(seg_desc['rows']):
+        for s_col in range(dev.cols):
+            base_idx, min_x, max_x, top_row = _common_get_seg(dev, t_row, b_row, s_col, tap_start)
+            for half_i in (0, 1):
+                idx = base_idx + 4 * half_i
+                if (top_row, s_col, idx) in dev.segments:
+                    continue
+                lt_node_name = f'LW_LT_{top_row}_{s_col}_{idx}'
+                add_node(dev, lt_node_name, "", top_row, s_col, seg_desc['top_wires'][row_idx][half_i])
+                add_node(dev, lt_node_name, "", b_row, s_col, seg_desc['bottom_wires'][row_idx][half_i])
+                lt_local = f'LT0{1 + half_i * 3}'
+                lbo_wire = f'LBO{half_i}'
+                lb_wire = f'LB{idx}1'
+                for row in range(t_row, b_row + 1):
+                    add_node(dev, lt_node_name, "", row, s_col, lt_local)
+                    lbo_node_name = f'LW_LBO_{row}_{s_col}_{idx}'
+                    add_node(dev, lbo_node_name, "", row, s_col, lbo_wire)
+                    for col in range(min_x, max_x + 1):
+                        add_node(dev, lbo_node_name, "", row, col, lb_wire)
+
 def disable_plls(dev, device):
-    if device in {'GW2A-18C'}:
-        # (9, 0) and (9, 55) are the coordinates of cells when trying to place
-        # a PLL in which the IDE gives an error.
-        dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {}).update({'PLL': True})
-        dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {}).update({'PLL': True})
+    if device in {'GW2A-18', 'GW2A-18C'}:
+        # (9, 0) and (9, 55) are rejected (CT1130) on 88-pin QFN packages
+        # (where IDE device_info.csv reports 2 PLLs), while larger packages
+        # (e.g. PBGA256, eLQFP144, eLQFP176) support all 4 PLLs.
+        pkgs = ['QFN88', 'QFN88P', 'QFN88PF']
+        dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {})['PLL_packages'] = list(pkgs)
+        dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {})['PLL_packages'] = list(pkgs)
 
 def sync_extra_func(dev):
     for loc, pips in dev.hclk_pips.items():
@@ -4682,7 +4907,17 @@ def from_fse(device, fse, dat: Datfile):
         elif device in {'GW5AT-60B'}:
             tile.clock_pips = fse_clock_pips_60(fse, ttyp, device)
         else:
-            tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames)
+            cmux_entries = fse[ttyp].get('wire', {}).get(_wire_tables['CLOCK_MUX'], ())
+            if wnames.hclk_bridge_names and any(dst == 1000 for _, dst, *_ in cmux_entries):
+                # In the central CMUX tile (ttyp 81), IDs 1000..1009 name the HCLK
+                # inter-bank bridge muxes/inputs rather than LWSPINE* wires.
+                tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames | wnames.hclk_bridge_names)
+                if 'R' in _hclk_to_fclk.get(device, {}):
+                    for mux in ('HCLKMUX0', 'HCLKMUX1'):
+                        if mux in tile.clock_pips:
+                            tile.clock_pips[mux].setdefault('HCLK3_BANK_OUT1', set())
+            else:
+                tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames)
         tile.alonenode = fse_alonenode(fse, ttyp, device, _wire_tables['ALONE_NODE'])
         tile.alonenode_6 = fse_alonenode(fse, ttyp, device, _wire_tables['ALONE_NODE_6'])
         if 'shortval' in fse[ttyp]:
@@ -4709,6 +4944,7 @@ def from_fse(device, fse, dat: Datfile):
     fse_fill_logic_tables(dev, fse, device)
     dev.tiles = tiles
     dev.grid = fse['header']['grid'][61]  # List of lists of ttyp indices
+    _fix_gw2a18c_lw_pips(dev, device)
     fse_create_clocks(dev, device, dat, fse)
     fse_create_spine_select_wires(dev, device)
     fse_create_pll_clock_aliases(dev, device)
@@ -4738,6 +4974,8 @@ def from_fse(device, fse, dat: Datfile):
     create_default_pips(tiles)
 
     fse_create_diff_types(dev, device)
+    fse_create_dll(dev, device, dat)
+    fse_create_dqs(dev, device, dat)
     fse_create_hclk_nodes(dev, device, fse, dat)
     fse_create_slot_plls(dev, device, fse, dat)
     fse_create_adc(dev, device, fse, dat)
@@ -6773,10 +7011,14 @@ def fse_wire_delays(db, dev):
             db.wire_delay[wnames.clknames[i]] = "CENT_SPINE_PCLK"
             db.wire_delay[mk_clock_wname(dev, wnames.clknames[i], 0)] = "CENT_SPINE_PCLK"
             db.wire_delay[mk_clock_wname(dev, wnames.clknames[i], 1)] = "CENT_SPINE_PCLK"
-    for i in range(1000, 1002): # HCLK bridge muxes
-        db.wire_delay[wnames.clknames[i]] = "HclkHbrgMux"
-    for i in range(1002, 1010): # HCLK
-        db.wire_delay[wnames.clknames[i]] = "ISB" # XXX
+    if wnames.hclk_bridge_names:
+        for i, wire in wnames.hclk_bridge_names.items():
+            db.wire_delay[wire] = "HclkHbrgMux" if i < 1002 else "ISB"
+    else:
+        for i in range(1000, 1002): # HCLK bridge muxes
+            db.wire_delay[wnames.clknames[i]] = "HclkHbrgMux"
+        for i in range(1002, 1010): # HCLK
+            db.wire_delay[wnames.clknames[i]] = "ISB" # XXX
     for i in range(2, 6): # HCLK ins
         db.wire_delay[wnames.hclknames[i]] = "HclkInMux"
     for i in range(4): # HCLK outs

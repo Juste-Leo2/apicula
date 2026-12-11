@@ -139,16 +139,18 @@ clknames_pre5a.update({291: "GT00", 292: "GT10"})
 
 clknames_pre5a.update({n: f"UNK{n}" for n in range(501, 570)})
 
-# HCLK->clock network
-# Each HCLK can connect to other HCLKs through two MUXes in the clock system.
-# Here we assign numbers to these MUXes and their inputs - two per HCLK
-clknames_pre5a.update({
+# HCLK->clock network bridge (CMUX tile only; shares IDs 1001..1009 with LWSPINE*)
+hclk_bridge_names_pre5a = {
     1000: 'HCLKMUX0', 1001: 'HCLKMUX1',
     1002: 'HCLK0_BANK_OUT0', 1003: 'HCLK0_BANK_OUT1',
     1004: 'HCLK1_BANK_OUT0', 1005: 'HCLK1_BANK_OUT1',
     1006: 'HCLK2_BANK_OUT0', 1007: 'HCLK2_BANK_OUT1',
     1008: 'HCLK3_BANK_OUT0', 1009: 'HCLK3_BANK_OUT1',
-})
+}
+
+# HCLK->clock network
+# Each HCLK can connect to other HCLKs through two MUXes in the clock system.
+clknames_pre5a[1000] = 'HCLKMUX0'
 
 clknames_pre5a.update({n: f"LWSPINETL{n - 1001}" for n in range(1001, 1009)})
 clknames_pre5a.update({n: f"LWSPINETR{n - 1009}" for n in range(1009, 1017)})
@@ -989,15 +991,16 @@ hclknames_5ast138c.update({n: f"HCLK_GCLK3{i}" for i, n in enumerate(range(684, 
 hclknumbers_5ast138c = {v: k for k, v in hclknames_5ast138c.items()}
 
 # Switcher
-wirenames   = None
-wirenumbers = None
-clknames    = None
-clknumbers  = None
-hclknames   = None
-hclknumbers = None
+wirenames         = None
+wirenumbers       = None
+clknames          = None
+clknumbers        = None
+hclknames         = None
+hclknumbers       = None
+hclk_bridge_names = {}
 
 def select_wires(device):
-    global wirenames, clknames, hclknames, wirenumbers, clknumbers, hclknumbers
+    global wirenames, clknames, hclknames, wirenumbers, clknumbers, hclknumbers, hclk_bridge_names
     if device in {'GW5A-25A'}:
         wirenames   = wirenames_5a25a
         wirenumbers = wirenumbers_5a25a
@@ -1005,6 +1008,7 @@ def select_wires(device):
         clknumbers  = clknumbers_5a25a
         hclknames   = hclknames_5a25a
         hclknumbers = hclknumbers_5a25a
+        hclk_bridge_names = {}
     elif device in {'GW5AT-60B'}:
         wirenames   = wirenames_60b
         wirenumbers = wirenumbers_60b
@@ -1012,6 +1016,7 @@ def select_wires(device):
         clknumbers  = clknumbers_60b
         hclknames   = hclknames_60b
         hclknumbers = hclknumbers_60b
+        hclk_bridge_names = {}
     elif device in {'GW5AST-138C'}:
         wirenames   = wirenames_5ast138c
         wirenumbers = wirenumbers_5ast138c
@@ -1019,6 +1024,7 @@ def select_wires(device):
         clknumbers  = clknumbers_5ast138c
         hclknames   = hclknames_5ast138c
         hclknumbers = hclknumbers_5ast138c
+        hclk_bridge_names = {}
     else:
         wirenames   = wirenames_pre5a
         wirenumbers = wirenumbers_pre5a
@@ -1026,6 +1032,7 @@ def select_wires(device):
         clknumbers  = clknumbers_pre5a
         hclknames   = hclknames_pre5a
         hclknumbers = hclknumbers_pre5a
+        hclk_bridge_names = hclk_bridge_names_pre5a
 
 
 

@@ -485,6 +485,7 @@ def main():
 
     chipdb.dat_portmap(dat, db, device)
     chipdb.remove_iologic_segment_ends(db)
+    chipdb.create_gw2a18c_lw(db, device, dat)
     chipdb.add_hclk_bels(dat, db, device)
 
 
