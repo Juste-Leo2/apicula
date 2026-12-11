@@ -2080,7 +2080,13 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
             for hclk_loc in hclk_info[side]['hclk']:
                 row, col = hclk_loc
                 ttyp = fse['header']['grid'][61][row][col]
-                dev.hclk_pips[(row, col)] = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                pips = fse_pips(fse, ttyp, device, table = 48, wn = wnames.hclknames)
+                if device in {'GW2A-18', 'GW2A-18C'}:
+                    if 'HCLK_BANK_OUT0' in pips:
+                        pips['HCLK_BANK_OUT0'].setdefault('HCLK_IN0', set())
+                    if 'HCLK_BANK_OUT1' in pips:
+                        pips['HCLK_BANK_OUT1'].setdefault('HCLK_IN2', set())
+                dev.hclk_pips[(row, col)] = pips
                 for dst in dev.hclk_pips[(row, col)].keys():
                     # from HCLK to interbank MUX
                     if dst in {'HCLK_BANK_OUT0', 'HCLK_BANK_OUT1'}:
@@ -4682,7 +4688,17 @@ def from_fse(device, fse, dat: Datfile):
         elif device in {'GW5AT-60B'}:
             tile.clock_pips = fse_clock_pips_60(fse, ttyp, device)
         else:
-            tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames)
+            cmux_entries = fse[ttyp].get('wire', {}).get(_wire_tables['CLOCK_MUX'], ())
+            if wnames.hclk_bridge_names and any(dst == 1000 for _, dst, *_ in cmux_entries):
+                # In the central CMUX tile (ttyp 81), IDs 1000..1009 name the HCLK
+                # inter-bank bridge muxes/inputs rather than LWSPINE* wires.
+                tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames | wnames.hclk_bridge_names)
+                if 'R' in _hclk_to_fclk.get(device, {}):
+                    for mux in ('HCLKMUX0', 'HCLKMUX1'):
+                        if mux in tile.clock_pips:
+                            tile.clock_pips[mux].setdefault('HCLK3_BANK_OUT1', set())
+            else:
+                tile.clock_pips = fse_pips(fse, ttyp, device, _wire_tables['CLOCK_MUX'], wnames.clknames)
         tile.alonenode = fse_alonenode(fse, ttyp, device, _wire_tables['ALONE_NODE'])
         tile.alonenode_6 = fse_alonenode(fse, ttyp, device, _wire_tables['ALONE_NODE_6'])
         if 'shortval' in fse[ttyp]:
@@ -6773,10 +6789,14 @@ def fse_wire_delays(db, dev):
             db.wire_delay[wnames.clknames[i]] = "CENT_SPINE_PCLK"
             db.wire_delay[mk_clock_wname(dev, wnames.clknames[i], 0)] = "CENT_SPINE_PCLK"
             db.wire_delay[mk_clock_wname(dev, wnames.clknames[i], 1)] = "CENT_SPINE_PCLK"
-    for i in range(1000, 1002): # HCLK bridge muxes
-        db.wire_delay[wnames.clknames[i]] = "HclkHbrgMux"
-    for i in range(1002, 1010): # HCLK
-        db.wire_delay[wnames.clknames[i]] = "ISB" # XXX
+    if wnames.hclk_bridge_names:
+        for i, wire in wnames.hclk_bridge_names.items():
+            db.wire_delay[wire] = "HclkHbrgMux" if i < 1002 else "ISB"
+    else:
+        for i in range(1000, 1002): # HCLK bridge muxes
+            db.wire_delay[wnames.clknames[i]] = "HclkHbrgMux"
+        for i in range(1002, 1010): # HCLK
+            db.wire_delay[wnames.clknames[i]] = "ISB" # XXX
     for i in range(2, 6): # HCLK ins
         db.wire_delay[wnames.hclknames[i]] = "HclkInMux"
     for i in range(4): # HCLK outs

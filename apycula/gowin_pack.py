@@ -5339,6 +5339,19 @@ class GW2A(Device):
     #==============================
     #========== Clocks
     #==============================
+    def get_inter_hclk_fuses(self, x: int, y: int, src: str, dest: str) -> list[CellFuseBits]:
+        """Emit BRGMUX*_BRGOUT=ENABLE bridge enable fuses for HCLK_BANK_OUT0/1."""
+        attr = {
+            'HCLK_BANK_OUT0': 'BRGMUX0_BRGOUT',
+            'HCLK_BANK_OUT1': 'BRGMUX1_BRGOUT',
+        }.get(dest)
+        if attr is not None:
+            av = set()
+            self.chipdb.get_hclk_attr_val(AttrVal(attr, 'ENABLE'), av)
+            bits = self.chipdb.get_hclk_fuses(x, y, av)
+            return [CellFuseBits(x, y, bits)] if bits else []
+        return super().get_inter_hclk_fuses(x, y, src, dest)
+
     def get_pll_freq_R(self) -> list[tuple[float, float]]:
         return [(2.4, 69410.0), (3.53, 47150.0), (6.82, 24430.0), (12.93, 12880.0), (25.7, 6480.0), (51.4, 3240.0), (102.81, 1620), (187.13, 890.0)]
 
