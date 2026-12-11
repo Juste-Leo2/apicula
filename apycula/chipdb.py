@@ -4597,11 +4597,13 @@ def fse_dsp(fse, device, aux = False):
     return bels
 
 def disable_plls(dev, device):
-    if device in {'GW2A-18C'}:
-        # (9, 0) and (9, 55) are the coordinates of cells when trying to place
-        # a PLL in which the IDE gives an error.
-        dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {}).update({'PLL': True})
-        dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {}).update({'PLL': True})
+    if device in {'GW2A-18', 'GW2A-18C'}:
+        # (9, 0) and (9, 55) are rejected (CT1130) on 88-pin QFN packages
+        # (where IDE device_info.csv reports 2 PLLs), while larger packages
+        # (e.g. PBGA256, eLQFP144, eLQFP176) support all 4 PLLs.
+        pkgs = ['QFN88', 'QFN88P', 'QFN88PF']
+        dev.extra_func.setdefault((9, 0), {}).setdefault('disabled', {})['PLL_packages'] = list(pkgs)
+        dev.extra_func.setdefault((9, 55), {}).setdefault('disabled', {})['PLL_packages'] = list(pkgs)
 
 def sync_extra_func(dev):
     for loc, pips in dev.hclk_pips.items():

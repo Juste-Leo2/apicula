@@ -112,7 +112,7 @@ class Sites:
     Sites are (row, col, cls, 'A'|'B') for slices and (row, col, 'BSRAM', n) for
     the n-th BSRAM of a row, which is how the vendor numbers them in INS_LOC."""
 
-    def __init__(self, db, rng, pins, pinout):
+    def __init__(self, db, rng, pins, pinout, package=None):
         self.cls = [(r, c, cls) for r in range(db.rows) for c in range(db.cols)
                     for cls in range(4)
                     if {f'LUT{2 * cls}', f'LUT{2 * cls + 1}', f'DFF{2 * cls}'} <= db[r, c].bels.keys()]
@@ -145,7 +145,8 @@ class Sites:
         for side, cols in (('L', range(db.cols // 2)), ('R', range(db.cols // 2, db.cols))):
             plls = [(r, c) for r in range(db.rows) for c in cols if 'RPLLA' in db[r, c].bels]
             for n, (r, c) in enumerate(plls):
-                if not db.extra_func.get((r, c), {}).get('disabled', {}).get('PLL'):
+                disabled = db.extra_func.get((r, c), {}).get('disabled', {})
+                if not disabled.get('PLL') and package not in disabled.get('PLL_packages', ()):
                     self.pll.append((r, c, 'PLL', side if len(plls) == 1 else f'{side}[{n}]'))
         # GW5A PLLs (extra_func 'pll'), configured through a bitstream slot. The
         # vendor names them by side and row order (checked on GW5A-25A: PLL_L[0]
@@ -1709,7 +1710,7 @@ def pinned_case(device, prim, params, pads=None):
     case = ps.Case(prim, tuple(sorted({**fixed, **params}.items())))
     if pads is None:
         pinout = package_pins(db, vendor_device, device, package)
-        return case, min(getattr(Sites(db, random.Random(0), pick_pins(db, pinout), pinout), case.site))
+        return case, min(getattr(Sites(db, random.Random(0), pick_pins(db, pinout), pinout, package), case.site))
     pinout = db.pinout.get(vendor_device, db.pinout[device])[package]
     numbers = {name: num for num, (name, _) in pinout.items()}
     places = []
@@ -1730,7 +1731,7 @@ def fuzz(device, out, count=2, seed=0, jobs=1, prims=None, replay=None, log=prin
     pinout = package_pins(db, vendor_device, device, package)
     pins = pick_pins(db, pinout)
     rng = random.Random(seed)
-    sites = Sites(db, rng, pins, pinout)
+    sites = Sites(db, rng, pins, pinout, package)
     if replay:
         batches = [[pair] for pair in replay]
     else:
