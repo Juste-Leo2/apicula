@@ -674,12 +674,23 @@ def parse_tile_(db, row, col, tile, bm=None, default=True, noiostd = True):
             if bits == used_bits and (default or bits):
                 pips[dest] = src
 
+    is_gw2a18c_lw_splitter = (
+        _device == 'GW2A-18C'
+        and (row, col) in {(0, 27), (17, 27), (36, 27), (54, 27)}
+    )
     for dest, srcs in tiledata.clock_pips.items():
         pip_bits = set().union(*srcs.values())
-        used_bits = {(row, col)
-                     for row, col in pip_bits
-                     if tile[row][col] == 1}
+        used_bits = {(r, c)
+                     for r, c in pip_bits
+                     if tile[r][c] == 1}
+        if is_gw2a18c_lw_splitter and len(srcs) == 1:
+            src, bits = next(iter(srcs.items()))
+            if src.startswith(('LWT', 'LWB')) and bits and not used_bits:
+                clock_pips[dest] = src
+                continue
         for src, bits in srcs.items():
+            if is_gw2a18c_lw_splitter and src.startswith(('LWT', 'LWB')):
+                continue
             if bits == used_bits:
                 clock_pips[dest] = src
 

@@ -1,15 +1,69 @@
-"""Regression tests for GW2A-18C Long Wire (LW / BUFS[0..7]) chipdb topology.
+"""Regression tests for GW2A-18C Long Wire (LW / BUFS[0..7]) topology and packing.
 
-Wire tables, CmuxIns entries, and center/splitter pip structures were verified
-against Gowin IDE 1.9.10.03 data on GW2A-18C.
+Wire tables, CmuxIns entries, active-low splitter polarity (1=ISOLATED,
+0=ACTIVE across (0,27), (17,27), (36,27), (54,27)), and active 3-band BUFS[0]
+routes were verified against Gowin IDE 1.9.10.03 (`gw_sh` bitstreams and `.fse`/`.dat`).
 """
 
+import json
+import os
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-from apycula import chipdb
+from apycula import chipdb, bslib, gowin_pack, gowin_unpack
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_packer_netlist(cells=None, netnames=None):
+    nets = {
+        '$PACKER_GND': {'bits': [0], 'attributes': {'ROUTING': ''}},
+        '$PACKER_VCC': {'bits': [1], 'attributes': {'ROUTING': ''}},
+    }
+    if netnames:
+        nets.update(netnames)
+    return {
+        'modules': {
+            'top': {
+                'settings': {
+                    'packer.chipdb': 'GW2A-18C',
+                    'packer.partno': 'GW2A-LV18PG256C8/I7',
+                },
+                'ports': {},
+                'cells': cells or {},
+                'netnames': nets,
+            }
+        }
+    }
+
+
+def _pack_netlist(netlist_dict):
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        json_path = td_path / 'netlist.json'
+        fs_path = td_path / 'out.fs'
+        json_path.write_text(json.dumps(netlist_dict), encoding='utf-8')
+        old_argv = sys.argv
+        old_cwd = os.getcwd()
+        try:
+            sys.argv = ['gowin_pack', '-d', 'GW2A-18C', '-o', str(fs_path), str(json_path)]
+            os.chdir(str(td_path))
+            gowin_pack.main()
+        finally:
+            sys.argv = old_argv
+            os.chdir(old_cwd)
+        return bslib.read_bitstream(str(fs_path))[0]
+
+
+def _splitter_fuse_bits(db, row, col):
+    bits = {}
+    for dst, srcs in db[row, col].clock_pips.items():
+        for src, coords in srcs.items():
+            if src.startswith(('LWT', 'LWB')):
+                bits[dst] = coords
+    return bits
 
 
 class GW2A18CLongWireTopologyTests(unittest.TestCase):
@@ -158,6 +212,175 @@ class GW2A18CLongWireTopologyTests(unittest.TestCase):
                 for src in srcs:
                     self.assertFalse(src.startswith('LWSPINE'), (r, c, dst, src))
                     self.assertFalse(src.startswith('UNK10') or src.startswith('UNK11'), (r, c, dst, src))
+
+    def test_pack_empty_sets_all_64_splitter_bits_and_unpacks_clean(self):
+        bm = _pack_netlist(_make_packer_netlist())
+        tiles = chipdb.tile_bitmap(self.db, bm)
+        gowin_unpack._device = 'GW2A-18C'
+        for r, c in ((0, 27), (17, 27), (36, 27), (54, 27)):
+            sbits = _splitter_fuse_bits(self.db, r, c)
+            self.assertEqual(len(sbits), 16)
+            for dst, coords in sbits.items():
+                for fr, fc in coords:
+                    self.assertEqual(tiles[r, c][fr][fc], 1, (r, c, dst, fr, fc))
+            _, _, cp = gowin_unpack.parse_tile_(self.db, r, c, tiles[r, c])
+            for dst in sbits:
+                self.assertNotIn(dst, cp, (r, c, dst))
+
+    def test_pack_single_band_right_clears_only_used_splitter_fuse(self):
+        # Reproduce p_b0r topology: UNK162@(0,30) -> LWT0 -> (0,27) LWSPINEBL0 -> (0,43).LT02 <- SS00
+        # -> (10,43).LBO0 <- LT01 -> (10,42).LSR0 <- LB01.
+        routing = ';'.join([
+            'X30Y0/CLK2', '', '1',
+            'X27Y27/LWT0', 'X27Y27/LWT0/UNK162', '1',
+            'X27Y0/LWSPINEBL0', 'X27Y0/LWSPINEBL0/LWT0', '1',
+            'X43Y0/LT02', 'X43Y0/LT02/SS00', '1',
+            'X43Y10/LBO0', 'X43Y10/LBO0/LT01', '1',
+            'X42Y10/LSR0', 'X42Y10/LSR0/LB01', '1',
+        ])
+        nl = _make_packer_netlist(
+            netnames={'lw_rst': {'bits': [2], 'attributes': {'ROUTING': routing}}}
+        )
+        bm = _pack_netlist(nl)
+        tiles = chipdb.tile_bitmap(self.db, bm)
+
+        # Center mux (27,27) LWT0 <- UNK162 bits [(24, 49), (25, 49)] must be 1.
+        for fr, fc in self.db[27, 27].clock_pips['LWT0']['UNK162']:
+            self.assertEqual(tiles[27, 27][fr][fc], 1)
+
+        # (0,27) LWSPINEBL0 <- LWT0 must be 0 (active); the other 15 bits at (0,27) must be 1.
+        s0 = _splitter_fuse_bits(self.db, 0, 27)
+        for dst, coords in s0.items():
+            expected = 0 if dst == 'LWSPINEBL0' else 1
+            for fr, fc in coords:
+                self.assertEqual(tiles[0, 27][fr][fc], expected, (dst, fr, fc))
+
+        # (17,27), (36,27), (54,27) must stay all 1 (isolated).
+        for r in (17, 36, 54):
+            for dst, coords in _splitter_fuse_bits(self.db, r, 27).items():
+                for fr, fc in coords:
+                    self.assertEqual(tiles[r, 27][fr][fc], 1, (r, dst, fr, fc))
+
+        # Tap, LBO, and local LSR0 fuses set; alonenode_6 on (0,43).LT02 stays 0.
+        for fr, fc in self.db[0, 43].pips['LT02']['SS00']:
+            self.assertEqual(tiles[0, 43][fr][fc], 1)
+        for _, coords in self.db[0, 43].alonenode_6.get('LT02', []):
+            for fr, fc in coords:
+                self.assertEqual(tiles[0, 43][fr][fc], 0)
+        for fr, fc in self.db[10, 43].pips['LBO0']['LT01']:
+            self.assertEqual(tiles[10, 43][fr][fc], 1)
+        for fr, fc in self.db[10, 42].pips['LSR0']['LB01']:
+            self.assertEqual(tiles[10, 42][fr][fc], 1)
+
+        # Unpack decodes ONLY LWSPINEBL0 -> LWT0 on (0,27).
+        gowin_unpack._device = 'GW2A-18C'
+        _, _, cp = gowin_unpack.parse_tile_(self.db, 0, 27, tiles[0, 27])
+        self.assertEqual(cp.get('LWSPINEBL0'), 'LWT0')
+        for dst in s0:
+            if dst != 'LWSPINEBL0':
+                self.assertNotIn(dst, cp)
+
+    def test_pack_col27_belongs_to_left_half_spines(self):
+        # ch0 feeding col 27 across band 1 & band 2 must open ONLY LWSPINEB1R0 and UNK1073.
+        routing = ';'.join([
+            'X29Y36/CLK2', '', '1',
+            'X27Y27/LWT0', 'X27Y27/LWT0/UNK158', '1',
+            'X28Y27/LWB0', 'X28Y27/LWB0/UNK158', '1',
+            'X27Y17/LWSPINEB1R0', 'X27Y17/LWSPINEB1R0/LWT0', '1',
+            'X27Y18/LT00', 'X27Y18/LT00/SS00', '1',
+            'X27Y20/LBO0', 'X27Y20/LBO0/LT01', '1',
+            'X27Y20/LSR0', 'X27Y20/LSR0/LB01', '1',
+            'X27Y36/UNK1073', 'X27Y36/UNK1073/LWB0', '1',
+            'X27Y36/LT00', 'X27Y36/LT00/SS00', '1',
+            'X27Y40/LBO0', 'X27Y40/LBO0/LT01', '1',
+            'X27Y40/LSR0', 'X27Y40/LSR0/LB01', '1',
+        ])
+        nl = _make_packer_netlist(
+            netnames={'lw_c27': {'bits': [2], 'attributes': {'ROUTING': routing}}}
+        )
+        bm = _pack_netlist(nl)
+        tiles = chipdb.tile_bitmap(self.db, bm)
+
+        s17 = _splitter_fuse_bits(self.db, 17, 27)
+        for dst, coords in s17.items():
+            expected = 0 if dst == 'LWSPINEB1R0' else 1
+            for fr, fc in coords:
+                self.assertEqual(tiles[17, 27][fr][fc], expected, (17, dst))
+
+        s36 = _splitter_fuse_bits(self.db, 36, 27)
+        for dst, coords in s36.items():
+            expected = 0 if dst == 'UNK1073' else 1
+            for fr, fc in coords:
+                self.assertEqual(tiles[36, 27][fr][fc], expected, (36, dst))
+
+    def test_pack_7channel_ddr3_oracle_matches_gowin_splitters_and_center(self):
+        # Reproduce 7-channel active LW configuration across bands 1 and 2.
+        def rt(*pips):
+            parts = []
+            for x, y, dst, src in pips:
+                wire = f'X{x}Y{y}/{dst}'
+                pip = f'X{x}Y{y}/{dst}/{src}' if src else ''
+                parts.extend([wire, pip, '1'])
+            return ';'.join(parts)
+
+        netnames = {
+            'n0': {'bits': [2], 'attributes': {'ROUTING': rt(
+                (26, 45, 'CLK2', ''), (28, 27, 'LWB0', 'UNK161'),
+                (27, 36, 'UNK1073', 'LWB0'), (23, 36, 'LT00', 'SS00'), (23, 54, 'LBO0', 'LT01'),
+            )}},
+            'n1': {'bits': [3], 'attributes': {'ROUTING': rt(
+                (26, 36, 'CLK2', ''), (28, 27, 'LWB1', 'UNK159'),
+                (27, 36, 'UNK1082', 'LWB1'), (34, 36, 'LT00', 'SS00'), (34, 54, 'LBO0', 'LT01'),
+            )}},
+            'n2': {'bits': [4], 'attributes': {'ROUTING': rt(
+                (29, 45, 'CLK2', ''), (28, 27, 'LWB2', 'UNK160'),
+                (27, 36, 'UNK1075', 'LWB2'), (17, 36, 'LT00', 'SS00'), (17, 54, 'LBO0', 'LT01'),
+            )}},
+            'n3': {'bits': [5], 'attributes': {'ROUTING': rt(
+                (29, 36, 'CLK2', ''), (28, 27, 'LWB3', 'UNK158'),
+                (27, 36, 'UNK1076', 'LWB3'), (12, 36, 'LT00', 'SS00'), (12, 54, 'LBO0', 'LT01'),
+            )}},
+            'n4': {'bits': [6], 'attributes': {'ROUTING': rt(
+                (0, 32, 'CLK2', ''), (27, 27, 'LWT4', 'UNK169'), (28, 27, 'LWB4', 'UNK169'),
+                (27, 17, 'LWSPINEB1R4', 'LWT4'), (3, 18, 'LT10', 'SS40'),
+                (27, 36, 'UNK1077', 'LWB4'), (27, 36, 'UNK1085', 'LWB4'),
+                (3, 36, 'LT10', 'SS40'), (35, 36, 'LT10', 'SS40'),
+            )}},
+            'n5': {'bits': [7], 'attributes': {'ROUTING': rt(
+                (26, 27, 'CLK2', ''), (27, 27, 'LWT5', 'UNK157'), (28, 27, 'LWB5', 'UNK157'),
+                (27, 17, 'LWSPINEB1R5', 'LWT5'), (2, 18, 'LT10', 'SS40'),
+                (27, 36, 'UNK1078', 'LWB5'), (27, 36, 'UNK1086', 'LWB5'),
+                (2, 36, 'LT10', 'SS40'), (50, 36, 'LT10', 'SS40'),
+            )}},
+            'n7': {'bits': [8], 'attributes': {'ROUTING': rt(
+                (25, 54, 'CLK2', ''), (29, 27, 'LWB7', 'UNK168'),
+                (27, 36, 'UNK1088', 'LWB7'), (40, 36, 'LT10', 'SS40'), (40, 54, 'LBO1', 'LT04'),
+            )}},
+        }
+        bm = _pack_netlist(_make_packer_netlist(netnames=netnames))
+        tiles = chipdb.tile_bitmap(self.db, bm)
+
+        # (0,27) and (54,27): all 16 bits = 1
+        for r in (0, 54):
+            for fr, fc in set().union(*_splitter_fuse_bits(self.db, r, 27).values()):
+                self.assertEqual(tiles[r, 27][fr][fc], 1, (r, fr, fc))
+
+        # (17,27): only LWSPINEB1R4 and LWSPINEB1R5 cleared (0)
+        b1_zeros = {'LWSPINEB1R4', 'LWSPINEB1R5'}
+        for dst, coords in _splitter_fuse_bits(self.db, 17, 27).items():
+            expected = 0 if dst in b1_zeros else 1
+            for fr, fc in coords:
+                self.assertEqual(tiles[17, 27][fr][fc], expected, (17, dst))
+
+        # (36,27): exact 9 active outputs cleared (0), other 7 remain 1
+        b2_zeros = {
+            'UNK1073', 'UNK1082', 'UNK1075', 'UNK1076',
+            'UNK1077', 'UNK1085', 'UNK1078', 'UNK1086', 'UNK1088',
+        }
+        for dst, coords in _splitter_fuse_bits(self.db, 36, 27).items():
+            expected = 0 if dst in b2_zeros else 1
+            for fr, fc in coords:
+                self.assertEqual(tiles[36, 27][fr][fc], expected, (36, dst))
 
 
 if __name__ == '__main__':

@@ -5389,9 +5389,49 @@ class GW2A_18C(GW2A):
     """ GW2A-18C chip. Tangnano20k board """
     def __init__(self, cli_args: CliArgs, pnr: Netlist):
         super().__init__(cli_args, pnr)
+        self._lw_splitter_coords = {(27, 0), (27, 17), (27, 36), (27, 54)}
+        self._active_lw_splitter_bits: dict[tuple[int, int], set[Coord]] = {}
 
     # as on GW1N
     get_RAM16SDP2_fuses = get_RAM16SDP1_fuses = Device.get_RAM16SDP4_fuses
+
+    #==============================
+    #========== PIPs (LW active-low band splitters)
+    #==============================
+    def _is_lw_splitter_pip(self, pip: PipDesc) -> bool:
+        return (pip.x, pip.y) in self._lw_splitter_coords and pip.src.startswith(('LWT', 'LWB'))
+
+    def get_all_pips_fuses(self, pips: Iterator[PipDesc]) -> list[CellFuseBits]:
+        normal_pips = []
+        for pip in pips:
+            if self._is_lw_splitter_pip(pip):
+                tiledata = self.chipdb.get_tiledata(pip.x, pip.y)
+                bits = self.get_simple_clock_pip_fuses(tiledata, pip.src, pip.dest)
+                if bits:
+                    self._active_lw_splitter_bits.setdefault((pip.x, pip.y), set()).update(bits)
+            else:
+                normal_pips.append(pip)
+        return super().get_all_pips_fuses(normal_pips)
+
+    def get_lw_splitter_fuses(self) -> list[CellFuseBits]:
+        """Emit active-low isolation fuses (1=ISOLATED, 0=ACTIVE) for unused GW2A-18C LW splitters."""
+        fuses = []
+        for x, y in sorted(self._lw_splitter_coords):
+            tiledata = self.chipdb.get_tiledata(x, y)
+            all_bits = set()
+            for srcs in self.chipdb.get_clock_pips(tiledata).values():
+                for src, bits in srcs.items():
+                    if src.startswith(('LWT', 'LWB')):
+                        all_bits |= bits
+            isolated_bits = all_bits - self._active_lw_splitter_bits.get((x, y), set())
+            if isolated_bits:
+                fuses.append(CellFuseBits(x, y, isolated_bits))
+        return fuses
+
+    def get_final_fuses(self) -> list[CellFuseBits]:
+        fuses = super().get_final_fuses()
+        fuses += self.get_lw_splitter_fuses()
+        return fuses
 
     #==============================
     #========== Misc
